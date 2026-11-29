@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#ffffff">
+<title>Log in · Al-Hawr Merchant Portal</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@500;600&family=DM+Sans:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="portal.css">
+</head>
+<body>
+<header><div class="bar"><div class="logo">AL-HAWR<small>Merchant portal</small></div></div></header>
+<div class="authwrap">
+  <div class="authcard">
+    <p class="eb">Restaurant owners</p>
+    <h1 id="title">Welcome back</h1>
+    <div class="authtabs" role="tablist">
+      <button class="tab" role="tab" id="tLogin" aria-selected="true" type="button">Log in</button>
+      <button class="tab" role="tab" id="tSignup" aria-selected="false" type="button">Sign up</button>
+    </div>
+
+    <form id="loginForm" novalidate>
+      <label for="le">Email</label><input id="le" type="email" autocomplete="email" required>
+      <label for="lp">Password</label><input id="lp" type="password" autocomplete="current-password" required>
+      <p class="err" id="lerr" role="alert"></p>
+      <button class="btn gold full" type="submit">Log in</button>
+      <button class="btn ghost full" id="demo" type="button">Use demo account</button>
+      <p class="hint">Demo login: demo@alhawr.com · password alhawr123</p>
+    </form>
+
+    <form id="signupForm" novalidate hidden>
+      <label for="sr">Restaurant name</label><input id="sr" autocomplete="organization" value="Al-Hawr" required>
+      <label for="sn">Your name</label><input id="sn" autocomplete="name" required>
+      <label for="se">Email</label><input id="se" type="email" autocomplete="email" required>
+      <label for="sp">Password</label><input id="sp" type="password" autocomplete="new-password" minlength="8" required>
+      <p class="hint">At least 8 characters.</p>
+      <label for="sc">Confirm password</label><input id="sc" type="password" autocomplete="new-password" required>
+      <p class="err" id="serr" role="alert"></p>
+      <button class="btn gold full" type="submit">Create account</button>
+    </form>
+  </div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="config.js"></script>
+<script src="auth.js"></script>
+</body>
+</html>

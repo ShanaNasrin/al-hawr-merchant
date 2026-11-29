@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#ffffff">
+<title>Al-Hawr Merchant Portal</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@500;600&family=DM+Sans:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="portal.css">
+</head>
+<body>
+<header>
+  <div class="bar">
+    <div class="logo">AL-HAWR<small>Merchant portal</small></div>
+    <div class="store" id="store"><i class="dot"></i><span id="storeTxt"></span>
+      <button class="sw" id="sw" role="switch" aria-label="Accepting orders"></button></div>
+    <button class="btn ghost" id="logout" type="button">Log out</button>
+  </div>
+</header>
+<div class="navwrap"><nav role="tablist" id="nav"></nav></div>
+<main id="view"></main>
+<div class="toast" id="toast" hidden></div>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="config.js"></script>
+<script src="portal.js"></script>
+</body>
+</html>
