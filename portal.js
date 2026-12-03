@@ -97,18 +97,26 @@ function setStatus(o, status, readyAt, quiet) {
 }
 
 /* ───────────────────────── alerts ───────────────────────── */
-var audio = null;
+var audio = null, rung = {}, lastRing = 0;
+// One short notification "ding" (two soft notes, under half a second).
 function chime() {
-  if (!S.sound) return;
+  if (!S.sound || Date.now() - lastRing < 2000) return; // several orders at once still ring once
+  lastRing = Date.now();
   try {
     audio = audio || new (window.AudioContext || window.webkitAudioContext)();
-    [880, 1175, 1568].forEach(function (f, i) {
-      var o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + i * 0.16;
-      o.frequency.value = f; o.type = "sine";
-      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.25, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.5);
-      o.connect(g); g.connect(audio.destination); o.start(t); o.stop(t + 0.55);
+    if (audio.state === "suspended") audio.resume();
+    [[988, 0], [1319, 0.12]].forEach(function (n) {
+      var o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime + n[1];
+      o.frequency.value = n[0]; o.type = "sine";
+      g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.22, t + 0.015); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.35);
+      o.connect(g); g.connect(audio.destination); o.start(t); o.stop(t + 0.4);
     });
   } catch (e) {}
+}
+// Ring for a customer order only the first time this page sees it.
+function notifyNew(o) {
+  if (rung[o.id] || o.status !== "new") return false;
+  rung[o.id] = 1; chime(); return true;
 }
 
 /* ───────────────────────── shell ───────────────────────── */
@@ -576,21 +584,18 @@ async function boot() {
   var m = await sb.from("menu_items").select("*").eq("restaurant_id", R.id).order("category").order("id");
   S.menu = (m.data || []).map(mapItem);
   await loadOrders();
+  S.orders.forEach(function (o) { rung[o.id] = 1; }); // orders already waiting at login don't ring
   render();
   sb.channel("orders-" + R.id).on("postgres_changes", { event: "*", schema: "public", table: "orders", filter: "restaurant_id=eq." + R.id }, function (p) {
     if (!p.new || !p.new.id) return;
     var res = upsertOrder(p.new);
-    if (res.isNew && res.order.status === "new") { S.fresh[res.order.id] = 1; setTimeout(function () { delete S.fresh[res.order.id]; }, 4000); toast("New order from " + (res.order.name || "a customer"), { label: "View", run: function () { showOrder(res.order.id); } }); chime(); }
+    if (res.isNew && notifyNew(res.order)) { S.fresh[res.order.id] = 1; setTimeout(function () { delete S.fresh[res.order.id]; }, 4000); toast("New order from " + (res.order.name || "a customer"), { label: "View", run: function () { showOrder(res.order.id); } }); }
     render(); if (openOrderId === res.order.id) showOrder(res.order.id);
   }).subscribe();
   // Safety net if the live connection drops (sleeping tablet, flaky Wi-Fi).
   // Orders found this way also ring once, in case the live message was missed.
   function refresh() {
-    var known = {}; S.orders.forEach(function (o) { known[o.id] = 1; });
-    loadOrders().then(function () {
-      if (S.orders.some(function (o) { return o.status === "new" && !known[o.id]; })) chime();
-      render();
-    });
+    loadOrders().then(function () { S.orders.forEach(notifyNew); render(); });
   }
   setInterval(function () { if (!typing()) refresh(); }, 60000);
   document.addEventListener("visibilitychange", function () { if (!document.hidden) refresh(); });
