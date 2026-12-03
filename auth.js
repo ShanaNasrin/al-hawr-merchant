@@ -8,8 +8,9 @@ $("loginForm").addEventListener("submit",function(ev){
   ev.preventDefault();if(!ready)return;
   var email=$("le").value.trim().toLowerCase(),pw=$("lp").value,err=$("lerr");
   if(!email||!pw){err.textContent="Enter your email and password.";return}
+  var b=$("lbtn");b.disabled=true;b.textContent="Logging in…";err.textContent="";
   sb.auth.signInWithPassword({email:email,password:pw}).then(function(r){
-    if(r.error){err.textContent=/invalid login/i.test(r.error.message)?"Wrong email or password. Check them and try again.":/confirm/i.test(r.error.message)?"This account isn’t confirmed yet. Contact the portal administrator.":r.error.message;return}
+    if(r.error){b.disabled=false;b.textContent="Log in";err.textContent=/invalid login/i.test(r.error.message)?"Wrong email or password. Check them and try again.":/confirm/i.test(r.error.message)?"This account isn’t confirmed yet. Contact the portal administrator.":r.error.message;return}
     location.replace("index.html");
   });
 });
