@@ -110,8 +110,6 @@ function chime() {
     });
   } catch (e) {}
 }
-// Keep ringing every 20 seconds while a new order waits, like a kitchen tablet.
-setInterval(function () { if (by("new").length && S.open) chime(); }, 20000);
 
 /* ───────────────────────── shell ───────────────────────── */
 function render() {
@@ -586,7 +584,15 @@ async function boot() {
     render(); if (openOrderId === res.order.id) showOrder(res.order.id);
   }).subscribe();
   // Safety net if the live connection drops (sleeping tablet, flaky Wi-Fi).
-  setInterval(function () { if (!typing()) loadOrders().then(render); }, 60000);
-  document.addEventListener("visibilitychange", function () { if (!document.hidden) loadOrders().then(render); });
+  // Orders found this way also ring once, in case the live message was missed.
+  function refresh() {
+    var known = {}; S.orders.forEach(function (o) { known[o.id] = 1; });
+    loadOrders().then(function () {
+      if (S.orders.some(function (o) { return o.status === "new" && !known[o.id]; })) chime();
+      render();
+    });
+  }
+  setInterval(function () { if (!typing()) refresh(); }, 60000);
+  document.addEventListener("visibilitychange", function () { if (!document.hidden) refresh(); });
 }
 boot();
