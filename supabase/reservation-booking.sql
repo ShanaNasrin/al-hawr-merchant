@@ -12,7 +12,8 @@
 --   • Blocked-out periods (reservation_blocks): either close bookings completely
 --     (seats is null) or take some seats away (e.g. a private party using 20 seats).
 --   • Bookings that are 'confirmed' or 'pending' hold seats; 'declined' and
---     'cancelled' ones free them at once. Seats are counted at the busiest moment
+--     'cancelled' ones free them at once. Closing a booking ('completed' when the
+--     bill is closed, or 'no_show') frees its seats from that moment. Seats are counted at the busiest moment
 --     of the stay, so the numbers are exact, never estimated.
 --   • Every booking, edit and status change takes the same lock and re-checks seats,
 --     so two people can't take the same last seats at the same time.
@@ -24,6 +25,14 @@ alter table public.restaurants
   add column if not exists res_minutes int not null default 90 check (res_minutes between 15 and 480),
   add column if not exists res_slot_minutes int not null default 30 check (res_slot_minutes in (15, 30, 60)),
   add column if not exists res_max_party int not null default 10 check (res_max_party between 1 and 20);
+
+-- ─── 1b. Closing a booking ──────────────────────────────────────────────────
+-- 'completed' = the bill is closed and the guests have left; 'no_show' = they never came.
+-- closed_at records when staff closed it: from then on its seats are free again.
+alter table public.reservations add column if not exists closed_at timestamptz;
+alter table public.reservations drop constraint if exists reservations_status_check;
+alter table public.reservations add constraint reservations_status_check
+  check (status in ('pending', 'confirmed', 'declined', 'cancelled', 'completed', 'no_show'));
 
 -- ─── 2. Opening hours for bookings ──────────────────────────────────────────
 create table if not exists public.reservation_hours (
@@ -100,15 +109,19 @@ returns int language sql stable security definer set search_path = public
 as $$
   with r as (select * from public.restaurants where id = p_restaurant),
   win as (select (p_date + p_time) as s, (p_date + p_time) + make_interval(mins => r.res_minutes) as e, r.res_minutes as dur, r.res_seats as cap from r),
-  busy as (   -- everything holding seats during the stay
+  -- A booking holds seats from its start for res_minutes, or until staff closed it
+  -- (bill closed / no-show), whichever comes first.
+  held as (
     select (x.requested_date + x.requested_time) as s,
-           (x.requested_date + x.requested_time) + make_interval(mins => win.dur) as e,
+           least((x.requested_date + x.requested_time) + make_interval(mins => win.dur),
+                 coalesce(x.closed_at at time zone 'America/Los_Angeles', 'infinity'::timestamp)) as e,
            x.party_size as n
     from public.reservations x, win
-    where x.restaurant_id = p_restaurant and x.status in ('confirmed', 'pending')
+    where x.restaurant_id = p_restaurant and x.status in ('confirmed', 'pending', 'completed', 'no_show')
       and x.id is distinct from p_exclude
-      and (x.requested_date + x.requested_time) < win.e
-      and (x.requested_date + x.requested_time) + make_interval(mins => win.dur) > win.s
+  ),
+  busy as (   -- everything holding seats during the stay
+    select held.s, held.e, held.n from held, win where held.s < win.e and held.e > win.s and held.e > held.s
     union all
     select b.starts_at, b.ends_at, b.seats
     from public.reservation_blocks b, win
@@ -313,16 +326,24 @@ declare
   free int;
 begin
   if r.id is null then raise exception 'Not allowed' using errcode = '42501'; end if;
-  if p_status not in ('pending', 'confirmed', 'declined', 'cancelled') then raise exception 'Unknown status' using errcode = 'P0001'; end if;
+  if p_status not in ('pending', 'confirmed', 'declined', 'cancelled', 'completed', 'no_show') then raise exception 'Unknown status' using errcode = 'P0001'; end if;
   perform pg_advisory_xact_lock(hashtext('reservations:' || r.id::text));
   select * into prev from public.reservations where id = p_id and restaurant_id = r.id for update;
   if prev.id is null then raise exception 'This booking no longer exists' using errcode = 'P0001'; end if;
-  if not p_force and prev.status in ('declined', 'cancelled') and p_status in ('pending', 'confirmed') then
+  if p_status in ('completed', 'no_show') then
+    if prev.status not in ('confirmed', 'pending') then
+      raise exception 'Only a booked table can be closed' using errcode = 'P0001'; end if;
+    if (prev.requested_date + prev.requested_time) > (now() at time zone 'America/Los_Angeles') + interval '15 minutes' then
+      raise exception 'You can close a booking once its time has started' using errcode = 'P0001'; end if;
+  end if;
+  if not p_force and prev.status in ('declined', 'cancelled', 'completed', 'no_show') and p_status in ('pending', 'confirmed') then
     free := public.reservation_seats_left(r.id, prev.requested_date, prev.requested_time, prev.id);
     if free < prev.party_size then
       raise exception '% at that time now', public.seats_free_text(free) using errcode = 'P0001', hint = 'full'; end if;
   end if;
-  update public.reservations set status = p_status where id = p_id returning * into saved;
+  update public.reservations set status = p_status,
+    closed_at = case when p_status in ('completed', 'no_show') then now() else null end
+    where id = p_id returning * into saved;
   return next saved;
 end;
 $$;

@@ -366,3 +366,18 @@ button.tr:hover{background:#fbf8f3}
 .badd .seg.full{margin-top:12px}
 .check{display:inline-flex;align-items:center;gap:8px;margin-top:12px;font-weight:500;cursor:pointer}
 .check input{width:18px;height:18px;accent-color:var(--ink)}
+.todayline{display:flex;align-items:flex-start;gap:12px;padding:12px 16px;margin-bottom:16px;border-radius:var(--r);background:var(--panel);border:1px solid var(--line)}
+.todayline .dot{flex:none;width:10px;height:10px;margin-top:6px;border-radius:50%;background:var(--mute);box-shadow:0 0 0 4px #efe8dc}
+.todayline.open .dot{background:var(--green);box-shadow:0 0 0 4px var(--green-s)}
+.todayline.closed .dot{background:var(--red);box-shadow:0 0 0 4px var(--red-s)}
+.todayline small{display:block;color:var(--mute);font-size:13px;margin-top:2px}
+.hpw{display:flex;flex-direction:column;gap:2px}
+.leave{color:var(--mute);font-size:12px;padding-left:12px}
+.rhint{margin:-6px 0 10px}
+.crow{position:relative;display:grid;grid-template-columns:84px 1fr auto auto;gap:14px;align-items:center;padding:10px 12px 10px 18px;border-top:1px solid var(--line)}
+.crow:first-child{border-top:0}
+.crow>:not(.mhit){position:relative;pointer-events:none}
+.crow .cacts{display:flex;gap:6px;pointer-events:auto}
+.crow .nm{min-width:0}.crow .nm b{display:block}.crow .nm small{display:block;color:var(--mute);font-size:13px}
+.st.rcompleted{background:#efe8dc;color:var(--ink2)}.st.rno_show{background:var(--red-s);color:var(--red)}
+@media (max-width:640px){.crow{grid-template-columns:64px 1fr auto;padding:10px 12px}.crow .chip{display:none}}
