@@ -372,4 +372,7 @@ button.tr:hover{background:#fbf8f3}
 .crow .cacts{display:flex;gap:6px;pointer-events:auto}
 .crow .nm{min-width:0}.crow .nm b{display:block}.crow .nm small{display:block;color:var(--mute);font-size:13px}
 .st.rcompleted{background:#efe8dc;color:var(--ink2)}.st.rno_show{background:var(--red-s);color:var(--red)}
+
+.crow.up{grid-template-columns:84px 1fr auto auto}.crow.up .party{color:var(--ink2);font-weight:600;white-space:nowrap}
 @media (max-width:640px){.crow{grid-template-columns:64px 1fr auto;padding:10px 12px}.crow .chip{display:none}}
+@media (max-width:640px){.crow.up{grid-template-columns:64px 1fr auto}.crow.up .party{display:none}}

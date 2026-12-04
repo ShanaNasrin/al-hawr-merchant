@@ -330,12 +330,11 @@ begin
   perform pg_advisory_xact_lock(hashtext('reservations:' || r.id::text));
   select * into prev from public.reservations where id = p_id and restaurant_id = r.id for update;
   if prev.id is null then raise exception 'This booking no longer exists' using errcode = 'P0001'; end if;
-  if p_status in ('completed', 'no_show') then
-    if prev.status not in ('confirmed', 'pending') then
-      raise exception 'Only a booked table can be closed' using errcode = 'P0001'; end if;
-    if (prev.requested_date + prev.requested_time) > (now() at time zone 'America/Los_Angeles') + interval '15 minutes' then
-      raise exception 'You can close a booking once its time has started' using errcode = 'P0001'; end if;
-  end if;
+  -- Staff can close a booking at any time (bill settled). A no-show only once its time has started.
+  if p_status in ('completed', 'no_show') and prev.status not in ('confirmed', 'pending') then
+    raise exception 'Only a booked table can be closed' using errcode = 'P0001'; end if;
+  if p_status = 'no_show' and (prev.requested_date + prev.requested_time) > (now() at time zone 'America/Los_Angeles') + interval '15 minutes' then
+    raise exception 'You can mark a no-show once the booking time has started' using errcode = 'P0001'; end if;
   if not p_force and prev.status in ('declined', 'cancelled', 'completed', 'no_show') and p_status in ('pending', 'confirmed') then
     free := public.reservation_seats_left(r.id, prev.requested_date, prev.requested_time, prev.id);
     if free < prev.party_size then

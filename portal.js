@@ -438,6 +438,7 @@ function setResStatus(x, status, quiet, force) {
     if (!r.error) { if (r.data && r.data[0]) upsertRes(r.data[0]); afterResChange(); if (openResId === x.id) showRes(x.id); return; }
     x.status = prev; render(); if (openResId === x.id) showRes(x.id);
     if (r.error.hint === "full") toast(r.error.message + ".", { label: "Do it anyway", run: function () { setResStatus(x, status, quiet, true); } });
+    else if (r.error.code === "23514" || rpcMissing(r.error)) toast("Closing bookings needs the database update. Run supabase/reservation-booking.sql in Supabase, then try again.");
     else fail(r);
   };
   var call = sb.rpc("staff_set_reservation_status", { p_id: x.id, p_status: status, p_force: !!force });
@@ -496,7 +497,8 @@ function resV() {
     var n = g.l.reduce(function (s, r) { return s + r.party; }, 0);
     return '<div class="rday"><header><b>' + dayName(g.k) + "</b><small>" + new Date(g.k).toLocaleDateString([], { day: "numeric", month: "long" }) + " · " + g.l.length + " table" + (g.l.length === 1 ? "" : "s") + ", " + guests(n) + '</small></header><div class="mlist">' +
       g.l.map(function (r) {
-        return '<button type="button" class="rrow" data-ropen="' + r.id + '"><b class="rtime">' + clock(r.at) + '</b><span class="nm"><b>' + esc(r.name) + "</b><small>" + rid(r) + (r.note ? " · " + esc(r.note) : "") + '</small></span><span class="party">' + guests(r.party) + "</span></button>";
+        return '<div class="crow up"><button type="button" class="mhit" data-ropen="' + r.id + '" aria-label="Open booking ' + rid(r) + '"></button><b class="rtime">' + clock(r.at) + '</b><span class="nm"><b>' + esc(r.name) + "</b><small>" + rid(r) + (r.note ? " · " + esc(r.note) : "") + '</small></span><span class="party">' + guests(r.party) + '</span>' +
+          '<span class="cacts"><button class="btn sm quiet" type="button" data-ract="completed" data-rid="' + r.id + '" title="Bill settled: close this booking">Close</button></span></div>';
       }).join("") + "</div></div>";
   }).join("") : '<div class="empty">No bookings coming up. Website bookings and the ones you add with New booking show here.</div>') + "</section>";
   return html;
@@ -522,11 +524,10 @@ function showRes(id) {
       " for " + guests(r.party) + " on " + new Date(r.at).toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" }) + " at " + clock(r.at) + " (" + rid(r) + ").\n\nAl-Hawr");
   var acts = r.status === "pending" ?
     '<div class="acts"><button class="btn primary lg" type="button" data-ract="confirmed" data-rid="' + r.id + '">Confirm table</button><button class="btn quiet danger lg" type="button" data-ract="declined" data-rid="' + r.id + '">Decline</button></div>' :
-    r.status === "confirmed" && started(r) ?
-    '<div class="acts"><button class="btn dark lg" type="button" data-ract="completed" data-rid="' + r.id + '">Bill settled · close booking</button><button class="btn quiet lg" type="button" data-ract="no_show" data-rid="' + r.id + '">No-show</button></div>' +
-    '<button class="btn link danger" type="button" data-ract="cancelled" data-rid="' + r.id + '">Cancel booking</button>' :
     r.status === "confirmed" ?
-    '<div class="acts"><button class="btn quiet danger lg" type="button" data-ract="cancelled" data-rid="' + r.id + '">Cancel booking</button></div>' :
+    '<div class="acts"><button class="btn dark lg" type="button" data-ract="completed" data-rid="' + r.id + '">Bill settled · close booking</button>' +
+    (started(r) ? '<button class="btn quiet lg" type="button" data-ract="no_show" data-rid="' + r.id + '">No-show</button>' : "") + "</div>" +
+    '<button class="btn link danger" type="button" data-ract="cancelled" data-rid="' + r.id + '">Cancel booking</button>' :
     r.status === "completed" || r.status === "no_show" ?
     '<div class="acts"><button class="btn quiet lg" type="button" data-ract="confirmed" data-rid="' + r.id + '">Reopen booking</button></div>' :
     '<div class="acts"><button class="btn quiet lg" type="button" data-ract="confirmed" data-rid="' + r.id + '">Restore booking</button></div>';
