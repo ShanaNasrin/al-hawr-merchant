@@ -423,41 +423,10 @@ function loadRes() {
 }
 // Seats free at each time today, for staff answering the phone.
 function loadToday() {
-  var day = ymd(Date.now()), dow = (new Date().getDay() + 6) % 7 + 1, next = ymd(Date.now() + 86400000);
-  return Promise.all([
-    sb.rpc("staff_reservation_times", { p_date: day }),
-    sb.from("reservation_hours").select("first_seating,last_seating").eq("restaurant_id", R.id).eq("weekday", dow).order("first_seating"),
-    sb.from("reservation_blocks").select("starts_at,ends_at,seats,reason").eq("restaurant_id", R.id).lt("starts_at", next + "T00:00").gte("ends_at", day + "T00:00")
-  ]).then(function (q) {
-    S.todaySlots = q[0].error ? null : q[0].data || [];
-    S.resRpc = !rpcMissing(q[0].error);
-    S.todayHours = q[1].error ? null : (q[1].data || []).map(function (h) { return { f: hm(h.first_seating), l: hm(h.last_seating) }; });
-    S.todayBlocks = q[2].error ? [] : (q[2].data || []).filter(function (b) { return b.seats == null; });
+  return sb.rpc("staff_reservation_times", { p_date: ymd(Date.now()) }).then(function (r) {
+    S.todaySlots = r.error ? null : r.data || [];
+    S.resRpc = !rpcMissing(r.error);
   });
-}
-// "HH:MM" today → timestamp
-function todayAt(t) { var p = t.split(":"), d = new Date(); d.setHours(+p[0], +p[1], 0, 0); return d.getTime(); }
-// One line saying whether bookings are open today and when they close.
-function todayLine() {
-  var hrs = S.todayHours; if (!hrs || R.accept_reservations === false) return "";
-  var now = Date.now(), hold = (R.res_minutes || 90) * 60000;
-  var list = hrs.map(function (h) { return hmClock(h.f) + "–" + hmClock(h.l); }).join(" and ");
-  var blocked = hrs.length && hrs.every(function (h) {
-    return S.todayBlocks.some(function (b) { return Date.parse(b.starts_at) <= todayAt(h.f) && Date.parse(b.ends_at) > todayAt(h.l); });
-  });
-  var cls = "closed", status, sub = "";
-  if (!hrs.length) status = "No bookings today. You’re closed for bookings on " + DAYS[(new Date().getDay() + 6) % 7] + "s.";
-  else if (blocked) { var b = S.todayBlocks[0]; status = "Bookings are blocked out today" + (b.reason ? " (" + esc(b.reason) + ")" : "") + "."; sub = "Booking hours would be " + list + "."; }
-  else {
-    var cur = hrs.filter(function (h) { return todayAt(h.f) <= now && now <= todayAt(h.l); })[0];
-    var nxt = hrs.filter(function (h) { return todayAt(h.f) > now; })[0], last = hrs[hrs.length - 1];
-    if (cur) { cls = "open"; status = "Taking bookings now · last booking at " + hmClock(cur.l); }
-    else if (nxt && nxt === hrs[0]) status = "Bookings open at " + hmClock(nxt.f) + " · last booking at " + hmClock(nxt.l);
-    else if (nxt) status = "Break · bookings open again at " + hmClock(nxt.f) + " · last booking at " + hmClock(nxt.l);
-    else status = "Bookings closed for today · last booking was at " + hmClock(last.l);
-    sub = "Booking hours today: " + list + ". Last table leaves around " + clock(todayAt(last.l) + hold) + ".";
-  }
-  return '<div class="todayline ' + cls + '"><i class="dot" aria-hidden="true"></i><div><b>' + status + "</b>" + (sub ? "<small>" + sub + "</small>" : "") + "</div></div>";
 }
 function afterResChange() { loadToday().then(function () { if (S.tab === "res") render(); }); }
 
@@ -478,7 +447,7 @@ function setResStatus(x, status, quiet, force) {
   });
   if (quiet) return;
   var msg = { confirmed: rid(x) + " confirmed. Let " + (x.name || "the guest") + " know.", declined: rid(x) + " declined", cancelled: rid(x) + " cancelled. The seats are free again.", pending: rid(x) + " moved back to waiting",
-    completed: rid(x) + " closed. The table’s seats are free from now.", no_show: rid(x) + " marked as a no-show. The seats are free from now." }[status];
+    completed: rid(x) + " closed, bill settled. The seats are free from now.", no_show: rid(x) + " marked as a no-show. The seats are free from now." }[status];
   toast(msg, { label: "Undo", run: function () { setResStatus(x, prev, true, true); toast(rid(x) + " is " + RSTATUS[prev].toLowerCase() + " again"); } });
 }
 
@@ -505,23 +474,20 @@ function resV() {
           '</span><span><i class="st r' + r.status + '">' + (r.status === "pending" ? "No answer" : RSTATUS[r.status]) + '</i></span><span class="r">' + r.party + "</span></button>";
       }).join("") + "</div>" : '<div class="empty big">Past, declined and cancelled bookings from the last 30 days show here.</div>');
   }
-  html += todayLine();
   if (S.todaySlots && S.todaySlots.length) {
     var cap = R.res_seats || 40;
     html += '<section class="avail-strip" aria-label="Seats free today"><h2>Seats free today</h2><div class="slots">' + S.todaySlots.map(function (s) {
       var left = s.seats_left, cls = left <= 0 ? "full" : left < cap * 0.25 ? "low" : "";
       return '<span class="slotc ' + cls + '"><b>' + hmClock(s.slot) + "</b>" + (left <= 0 ? "Full" : left + " free") + "</span>";
     }).join("") + "</div></section>";
-  } else if (S.todaySlots && !S.todaySlots.length && !S.todayHours) {
-    html += '<p class="mute small avail-none">No booking times today (closed or blocked out).</p>';
   }
-  if (toClose.length) html += '<section class="rsec"><h2>Seated &amp; to close <span class="n hot">' + toClose.length + '</span></h2><p class="mute small rhint">When the bill is closed or the guests have left, close the booking. Its seats become free for new bookings straight away.</p><div class="mlist">' +
+  if (toClose.length) html += '<section class="rsec"><h2>Seated &amp; to close <span class="n hot">' + toClose.length + '</span></h2><p class="mute small rhint">When the bill is settled, close the booking. Its seats become free for new bookings straight away.</p><div class="mlist">' +
     toClose.map(function (r) {
       var over = Date.now() > r.at + (R.res_minutes || 90) * 60000;
       return '<div class="crow"><button type="button" class="mhit" data-ropen="' + r.id + '" aria-label="Open booking ' + rid(r) + '"></button>' +
         '<b class="rtime">' + clock(r.at) + '</b><span class="nm"><b>' + esc(r.name) + "</b><small>" + rid(r) + " · " + guests(r.party) + (dayKey(r.at) !== today ? " · " + dayName(r.at) : "") + "</small></span>" +
         '<span class="chip' + (over ? " late" : " blue") + '">' + (over ? "Over time" : r.at > Date.now() ? "Arriving" : "Seated " + ago(r.at).replace(" ago", "")) + "</span>" +
-        '<span class="cacts"><button class="btn sm" type="button" data-ract="completed" data-rid="' + r.id + '">Close</button><button class="btn sm quiet" type="button" data-ract="no_show" data-rid="' + r.id + '">No-show</button></span></div>';
+        '<span class="cacts"><button class="btn sm" type="button" data-ract="completed" data-rid="' + r.id + '">Bill settled</button><button class="btn sm quiet" type="button" data-ract="no_show" data-rid="' + r.id + '">No-show</button></span></div>';
     }).join("") + "</div></section>";
   if (waiting.length) html += '<section class="rsec"><h2>Waiting for an answer <span class="n hot">' + waiting.length + '</span></h2><div class="rgrid">' + waiting.map(resCard).join("") + "</div></section>";
   var groups = [], last = null;
@@ -557,7 +523,7 @@ function showRes(id) {
   var acts = r.status === "pending" ?
     '<div class="acts"><button class="btn primary lg" type="button" data-ract="confirmed" data-rid="' + r.id + '">Confirm table</button><button class="btn quiet danger lg" type="button" data-ract="declined" data-rid="' + r.id + '">Decline</button></div>' :
     r.status === "confirmed" && started(r) ?
-    '<div class="acts"><button class="btn dark lg" type="button" data-ract="completed" data-rid="' + r.id + '">Close booking</button><button class="btn quiet lg" type="button" data-ract="no_show" data-rid="' + r.id + '">No-show</button></div>' +
+    '<div class="acts"><button class="btn dark lg" type="button" data-ract="completed" data-rid="' + r.id + '">Bill settled · close booking</button><button class="btn quiet lg" type="button" data-ract="no_show" data-rid="' + r.id + '">No-show</button></div>' +
     '<button class="btn link danger" type="button" data-ract="cancelled" data-rid="' + r.id + '">Cancel booking</button>' :
     r.status === "confirmed" ?
     '<div class="acts"><button class="btn quiet danger lg" type="button" data-ract="cancelled" data-rid="' + r.id + '">Cancel booking</button></div>' :
@@ -566,13 +532,13 @@ function showRes(id) {
     '<div class="acts"><button class="btn quiet lg" type="button" data-ract="confirmed" data-rid="' + r.id + '">Restore booking</button></div>';
   drawer(dhead("Booking " + rid(r), '<i class="st r' + r.status + '">' + RSTATUS[r.status] + "</i> · " + guests(r.party)) +
     '<div class="dbody">' +
-    (r.status === "confirmed" && started(r) ? '<div class="banner ok"><div>' + (Date.now() > r.at + (R.res_minutes || 90) * 60000 ? "This table is past its usual time." : "This booking has started.") + " Close it when the bill is closed or the guests have left.</div></div>" : "") +
+    (r.status === "confirmed" && started(r) ? '<div class="banner ok"><div>' + (Date.now() > r.at + (R.res_minutes || 90) * 60000 ? "This table is past its usual time." : "This booking has started.") + " Close it when the bill is settled.</div></div>" : "") +
     (r.status === "pending" && r.at < Date.now() ? '<div class="banner warn">This booking time has passed without an answer.</div>' : "") +
     '<section class="dsec"><h3>Booking</h3><div class="kv"><span>Date</span><b>' + longDate(r.at) + "</b></div>" +
     '<div class="kv"><span>Time</span><b>' + clock(r.at) + '</b></div><div class="kv"><span>Party size</span><b>' + guests(r.party) + "</b></div>" +
     '<div class="kv"><span>Status</span><b>' + RSTATUS[r.status] + "</b></div>" +
     '<div class="kv"><span>Booked</span><b>' + stamp(r.t) + "</b></div>" +
-    (r.closed && (r.status === "completed" || r.status === "no_show") ? '<div class="kv"><span>' + (r.status === "completed" ? "Closed" : "Marked no-show") + "</span><b>" + stamp(r.closed) + "</b></div>" : "") +
+    (r.closed && (r.status === "completed" || r.status === "no_show") ? '<div class="kv"><span>' + (r.status === "completed" ? "Bill settled" : "Marked no-show") + "</span><b>" + stamp(r.closed) + "</b></div>" : "") +
     (r.changed && r.changed - r.t > 60000 ? '<div class="kv"><span>Last changed</span><b>' + stamp(r.changed) + "</b></div>" : "") +
     (r.note ? '<p class="note">“' + esc(r.note) + "”</p>" : "") + "</section>" +
     '<section class="dsec"><h3>Guest</h3><div class="kv"><span>Name</span><b>' + esc(r.name) + "</b></div>" +
@@ -690,12 +656,11 @@ function resSettingsV() {
     '<div><label class="lab" for="rsp">Largest party online</label><select class="inp" id="rsp">' + opt([2, 4, 6, 8, 10, 12, 15, 20], v("res_max_party", 10), "guests") + "</select></div></div>" +
     '<p class="mute small">With ' + v("res_seats", 40) + " seats and tables held for " + v("res_minutes", 90) + " minutes, a 7:00 pm booking for 4 uses 4 seats until " + clock(new Date(2000, 0, 1, 19, v("res_minutes", 90)).getTime()) + ". Bigger groups than the largest party are asked to call.</p>" +
     '<p class="err" id="rserr" role="alert"></p><div class="setfoot"><button class="btn primary" type="button" data-act="save-cap">Save</button></div></section>';
-  var hold = +v("res_minutes", 90);
-  var hours = '<section class="panel set"><h2>Booking hours</h2><p class="mute small">The first and last time a table can be booked each day. Add a second period for a break, such as lunch and dinner. Tables are held for ' + hold + " minutes, so the last table leaves that long after the last booking.</p>" + '<div class="hours">' +
+  var hours = '<section class="panel set"><h2>Booking hours</h2><p class="mute small">The times guests can choose each day. Guests can book at any hour, day or night, for these times. Add a second period for a break, such as lunch and dinner.</p><div class="hours">' +
     DAYS.map(function (d, i) {
       var ps = st.hours[i];
       return '<div class="hday"><b>' + d + '</b><div class="hps">' + (ps.length ? ps.map(function (p, j) {
-        return '<span class="hpw"><span class="hp"><input class="inp sm" type="time" aria-label="' + d + ' first booking" data-hf="' + i + "," + j + '" value="' + p.f + '"><span>to</span><input class="inp sm" type="time" aria-label="' + d + ' last booking" data-hl="' + i + "," + j + '" value="' + p.l + '"><button type="button" class="icon ghost" data-hdel="' + i + "," + j + '" aria-label="Remove this period">' + ICON.x + "</button></span>" + (p.l ? '<small class="leave">Last table leaves around ' + leaveAt(p.l, hold) + "</small>" : "") + "</span>";
+        return '<span class="hp"><input class="inp sm" type="time" aria-label="' + d + ' first time" data-hf="' + i + "," + j + '" value="' + p.f + '"><span>to</span><input class="inp sm" type="time" aria-label="' + d + ' last time" data-hl="' + i + "," + j + '" value="' + p.l + '"><button type="button" class="icon ghost" data-hdel="' + i + "," + j + '" aria-label="Remove this period">' + ICON.x + "</button></span>";
       }).join("") : '<span class="closed">Closed</span>') + '</div><button type="button" class="btn link sm" data-hadd="' + i + '">' + ICON.plus + (ps.length ? "Add period" : "Open") + "</button></div>";
     }).join("") + '</div><p class="err" id="rherr" role="alert"></p><div class="setfoot"><button class="btn primary" type="button" data-act="save-hours">Save hours</button></div></section>';
   var b = st.block;
@@ -724,7 +689,6 @@ function keepSettings() {
   readHours(); readBlock();
   st.cap = { accept_reservations: $("rsacc").getAttribute("aria-checked") === "true", res_seats: $("rss").value, res_minutes: +$("rsm").value, res_slot_minutes: +$("rsl").value, res_max_party: +$("rsp").value };
 }
-function leaveAt(t, mins) { var p = t.split(":"); return clock(new Date(2000, 0, 1, +p[0], +p[1] + mins).getTime()); }
 function readHours() {
   document.querySelectorAll("[data-hf]").forEach(function (el) { var k = el.dataset.hf.split(","); S.rset.hours[k[0]][k[1]].f = el.value; });
   document.querySelectorAll("[data-hl]").forEach(function (el) { var k = el.dataset.hl.split(","); S.rset.hours[k[0]][k[1]].l = el.value; });
@@ -818,7 +782,6 @@ function resChange(e) {
   if (id === "rfparty" && rform) { readResForm(); rform.force = false; drawResForm(); return true; }
   if (id === "rfother" && rform && e.target.value) { readResForm(); rform.time = e.target.value; rform.force = false; drawResForm(); return true; }
   if (id === "ball" && S.rset) { render(); return true; }
-  if (e.target.dataset.hl && e.target.value) { var lv = e.target.closest(".hpw").querySelector(".leave"); if (lv) lv.textContent = "Last table leaves around " + leaveAt(e.target.value, +($("rsm") ? $("rsm").value : R.res_minutes || 90)); return true; }
   return false;
 }
 // Ring once for a new booking or request, the first time this page sees it.
