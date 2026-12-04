@@ -3,7 +3,7 @@
 
 /* ───────────────────────── helpers ───────────────────────── */
 var S = {
-  open: true, tab: "orders", orderView: "live", orders: [], menu: [],
+  open: true, tab: "orders", orderView: "live", orders: [], menu: [], res: [], resView: "upcoming", resMissing: false,
   cat: "All", q: "", prep: {}, fresh: {}, hasDesc: false, hasTrack: false, hasSource: false,
   sound: localStorage.getItem("hawrSound") === "on"
 };
@@ -35,6 +35,7 @@ var ICON = {
   orders: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6"/></svg>',
   menu: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3v8a2 2 0 0 0 2 2v8M11 3v8M7 7h4M17 3c-2 2-2 7 0 9v9"/></svg>',
   chart: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>',
+  cal: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>',
   bell: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 21h4"/></svg>',
   belloff: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 9.5-4.9M18 11v5l2 2H8M10 21h4M3 3l18 18"/></svg>'
 };
@@ -128,14 +129,17 @@ function render() {
   $("sound").setAttribute("aria-pressed", S.sound);
   $("sound").innerHTML = S.sound ? ICON.bell : ICON.belloff;
   $("sound").setAttribute("aria-label", S.sound ? "New-order sound on" : "New-order sound off");
-  var tabs = [["orders", "Orders", ICON.orders, nNew], ["menu", "Menu", ICON.menu, 0], ["insights", "Insights", ICON.chart, 0]];
+  var nRes = pendingRes().length;
+  var tabs = [["orders", "Orders", ICON.orders, nNew], ["res", "Reservations", ICON.cal, nRes], ["menu", "Menu", ICON.menu, 0], ["insights", "Insights", ICON.chart, 0]];
   $("nav").innerHTML = tabs.map(function (t) {
     return '<button type="button" class="navb" data-tab="' + t[0] + '" aria-current="' + (S.tab === t[0] ? "page" : "false") + '">' + t[2] +
       "<span>" + t[1] + "</span>" + (t[3] ? '<b class="badge">' + t[3] + "</b>" : "") + "</button>";
   }).join("");
-  document.title = (nNew ? "(" + nNew + ") New order · " : "") + "Al-Hawr Merchant Portal";
+  var nAll = nNew + nRes;
+  document.title = (nAll ? "(" + nAll + ") " + (nNew ? "New order · " : "Table request · ") : "") + "Al-Hawr Merchant Portal";
+  if (S.tab === "res" && S.resView === "settings") keepSettings();
   var y = window.scrollY;
-  $("view").innerHTML = S.tab === "orders" ? ordersV(nLive) : S.tab === "menu" ? menuV() : insightsV();
+  $("view").innerHTML = S.tab === "orders" ? ordersV(nLive) : S.tab === "res" ? resV() : S.tab === "menu" ? menuV() : insightsV();
   window.scrollTo(0, y);
 }
 function head(title, sub, actions) {
@@ -223,7 +227,7 @@ function drawer(html, keepFocus) {
   if (f) setTimeout(function () { f.focus(); }, 30);
 }
 function closeDrawer() {
-  $("drawer").hidden = true; $("scrim").hidden = true; openOrderId = null; form = null;
+  $("drawer").hidden = true; $("scrim").hidden = true; openOrderId = null; openResId = null; form = null; rform = null;
   document.body.classList.remove("locked");
   if (lastFocus && document.contains(lastFocus)) lastFocus.focus();
 }
@@ -234,7 +238,7 @@ function dhead(title, sub) {
 /* Order detail */
 function showOrder(id, created) {
   var o = find(id); if (!o) return;
-  openOrderId = o.id; form = null;
+  openOrderId = o.id; openResId = null; form = null;
   var url = trackUrl(o), digits = o.phone.replace(/\D/g, "");
   var msg = "Hi " + (o.name || "") + ", thanks for your Al-Hawr order #" + o.id + ". Track it here: " + url;
   var track = !o.token ? '<p class="mute small">Tracking links turn on after you run <code>supabase/portal-upgrade.sql</code> in Supabase.</p>' :
@@ -362,6 +366,410 @@ function saveForm() {
     if (f.id) { toast("Order #" + res.order.id + " updated"); showOrder(res.order.id); }
     else showOrder(res.order.id, true);
   });
+}
+
+/* ───────────────────────── reservations ───────────────────────── */
+// Table bookings from the website (website: supabase/reservations.sql;
+// availability, hours, blocks and staff actions: supabase/reservation-booking.sql).
+// Statuses: pending → confirmed / declined; cancelled. Confirmed and pending hold seats.
+var RSTATUS = { pending: "Waiting", confirmed: "Confirmed", declined: "Declined", cancelled: "Cancelled" };
+var DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+var openResId = null, rform = null; // rform: the booking being created/edited
+function pad(n) { return String(n).padStart(2, "0"); }
+function ymd(t) { var d = new Date(t); return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()); }
+function hm(s) { return String(s || "").slice(0, 5); }                 // "19:00:00" → "19:00"
+function hmClock(s) { var p = hm(s).split(":"); return clock(new Date(2000, 0, 1, +p[0], +p[1]).getTime()); }
+function mapRes(r) {
+  var d = String(r.requested_date || "").split("-"), t = String(r.requested_time || "00:00").split(":");
+  return {
+    id: r.id, name: r.guest_name || "", phone: r.phone || "", email: r.email || "", party: +r.party_size || 1,
+    date: r.requested_date, time: hm(r.requested_time), at: new Date(+d[0], +d[1] - 1, +d[2], +t[0] || 0, +t[1] || 0).getTime(),
+    note: r.note || "", status: r.status || "pending", t: Date.parse(r.created_at), changed: r.updated_at ? Date.parse(r.updated_at) : null
+  };
+}
+function upsertRes(row) {
+  var x = mapRes(row), i = S.res.findIndex(function (r) { return r.id === x.id; });
+  if (i < 0) S.res.push(x); else S.res[i] = x;
+  return { res: x, isNew: i < 0 };
+}
+function findRes(id) { return S.res.filter(function (r) { return String(r.id) === String(id); })[0]; }
+function rid(r) { return "R-" + r.id; }
+function seatsFree(n) { return n <= 0 ? "No seats are free" : n === 1 ? "Only 1 seat is free" : "Only " + n + " seats are free"; }
+function guests(n) { return n + (n === 1 ? " guest" : " guests"); }
+function dayKey(t) { var d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); }
+function dayName(t) {
+  var diff = Math.round((dayKey(t) - dayKey(Date.now())) / 86400000);
+  if (diff === 0) return "Today"; if (diff === 1) return "Tomorrow"; if (diff === -1) return "Yesterday";
+  return new Date(t).toLocaleDateString([], { weekday: "short", day: "numeric", month: "short" });
+}
+function longDate(t) { return new Date(t).toLocaleDateString([], { weekday: "long", day: "numeric", month: "long", year: "numeric" }); }
+function stamp(t) { return new Date(t).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }); }
+function when(r) { return dayName(r.at) + " · " + clock(r.at); }
+function pendingRes() { return S.res.filter(function (r) { return r.status === "pending" && r.at >= dayKey(Date.now()); }); }
+function rpcMissing(err) { return err && (err.code === "PGRST202" || /could not find the function/i.test(err.message || "")); }
+var SETUP = 'Run <code>supabase/reservation-booking.sql</code> in Supabase → SQL Editor, then reload this page.';
+
+function loadRes() {
+  var iso = ymd(Date.now() - 30 * 86400000);
+  return sb.from("reservations").select("*").eq("restaurant_id", R.id).gte("requested_date", iso).order("requested_date").order("requested_time").then(function (r) {
+    if (r.error) { S.resMissing = true; return; }
+    S.resMissing = false;
+    S.res = (r.data || []).map(mapRes);
+    return loadToday();
+  });
+}
+// Seats free at each time today, for staff answering the phone.
+function loadToday() {
+  return sb.rpc("staff_reservation_times", { p_date: ymd(Date.now()) }).then(function (r) {
+    S.todaySlots = r.error ? null : r.data || [];
+    S.resRpc = !rpcMissing(r.error);
+  });
+}
+function afterResChange() { loadToday().then(function () { if (S.tab === "res") render(); }); }
+
+/* status changes: go through the database so seats are re-checked */
+function setResStatus(x, status, quiet, force) {
+  var prev = x.status; x.status = status;
+  render(); if (openResId === x.id) showRes(x.id);
+  var done = function (r) {
+    if (!r.error) { if (r.data && r.data[0]) upsertRes(r.data[0]); afterResChange(); if (openResId === x.id) showRes(x.id); return; }
+    x.status = prev; render(); if (openResId === x.id) showRes(x.id);
+    if (r.error.hint === "full") toast(r.error.message + ".", { label: "Do it anyway", run: function () { setResStatus(x, status, quiet, true); } });
+    else fail(r);
+  };
+  var call = sb.rpc("staff_set_reservation_status", { p_id: x.id, p_status: status, p_force: !!force });
+  call.then(function (r) {
+    if (rpcMissing(r.error)) return sb.from("reservations").update({ status: status }).eq("id", x.id).select().then(done);
+    done(r);
+  });
+  if (quiet) return;
+  var msg = { confirmed: rid(x) + " confirmed. Let " + (x.name || "the guest") + " know.", declined: rid(x) + " declined", cancelled: rid(x) + " cancelled. The seats are free again.", pending: rid(x) + " moved back to waiting" }[status];
+  toast(msg, { label: "Undo", run: function () { setResStatus(x, prev, true); toast(rid(x) + " is " + RSTATUS[prev].toLowerCase() + " again"); } });
+}
+
+/* ── main view ── */
+function resV() {
+  var today = dayKey(Date.now());
+  var seg = '<div class="seg" role="tablist">' + [["upcoming", "Upcoming"], ["past", "Past &amp; closed"], ["settings", "Settings"]].map(function (v) {
+    return '<button type="button" role="tab" data-rview="' + v[0] + '" aria-selected="' + (S.resView === v[0]) + '">' + v[1] + "</button>";
+  }).join("") + "</div>";
+  if (S.resMissing) return head("Reservations", "") + '<div class="banner warn"><div><b>Reservations aren’t set up yet.</b> Run the website’s <code>supabase/reservations.sql</code>, then <code>supabase/reservation-booking.sql</code> from this portal, in Supabase → SQL Editor. Then reload this page.</div></div>';
+  var waiting = pendingRes().sort(function (a, b) { return a.at - b.at; });
+  var upcoming = S.res.filter(function (r) { return r.status === "confirmed" && r.at >= today; }).sort(function (a, b) { return a.at - b.at; });
+  var todayN = upcoming.filter(function (r) { return dayKey(r.at) === today; });
+  var sub = waiting.length + " waiting · " + todayN.length + " booked today (" + guests(todayN.reduce(function (s, r) { return s + r.party; }, 0)) + ")";
+  var html = head("Reservations", sub, seg + '<button class="btn primary" type="button" data-act="new-res">' + ICON.plus + "New booking</button>");
+  if (R.accept_reservations === false) html += '<div class="banner warn"><div><b>Online booking is off.</b> Guests can’t book a table on the website.</div><button class="btn sm" type="button" data-rview="settings">Change</button></div>';
+  if (S.resView === "settings") return html + resSettingsV();
+  if (S.resView === "past") {
+    var past = S.res.filter(function (r) { return !(r.status === "pending" && r.at >= today) && !(r.status === "confirmed" && r.at >= today); }).sort(function (a, b) { return b.at - a.at; });
+    return html + (past.length ? '<div class="table"><div class="tr rtr th"><span>Booking</span><span>Guest</span><span>Date</span><span>Status</span><span class="r">Party</span></div>' +
+      past.map(function (r) {
+        return '<button type="button" class="tr rtr" data-ropen="' + r.id + '"><span class="oid">' + rid(r) + "</span><span>" + esc(r.name) + "</span><span>" + when(r) +
+          '</span><span><i class="st r' + r.status + '">' + (r.status === "pending" ? "No answer" : RSTATUS[r.status]) + '</i></span><span class="r">' + r.party + "</span></button>";
+      }).join("") + "</div>" : '<div class="empty big">Past, declined and cancelled bookings from the last 30 days show here.</div>');
+  }
+  if (S.todaySlots && S.todaySlots.length) {
+    var cap = R.res_seats || 40;
+    html += '<section class="avail-strip" aria-label="Seats free today"><h2>Seats free today</h2><div class="slots">' + S.todaySlots.map(function (s) {
+      var left = s.seats_left, cls = left <= 0 ? "full" : left < cap * 0.25 ? "low" : "";
+      return '<span class="slotc ' + cls + '"><b>' + hmClock(s.slot) + "</b>" + (left <= 0 ? "Full" : left + " free") + "</span>";
+    }).join("") + "</div></section>";
+  } else if (S.todaySlots && !S.todaySlots.length) {
+    html += '<p class="mute small avail-none">No booking times today (closed or blocked out).</p>';
+  }
+  if (waiting.length) html += '<section class="rsec"><h2>Waiting for an answer <span class="n hot">' + waiting.length + '</span></h2><div class="rgrid">' + waiting.map(resCard).join("") + "</div></section>";
+  var groups = [], last = null;
+  upcoming.forEach(function (r) { var k = dayKey(r.at); if (k !== last) { groups.push({ k: k, l: [] }); last = k; } groups[groups.length - 1].l.push(r); });
+  html += '<section class="rsec"><h2>Upcoming bookings</h2>' + (groups.length ? groups.map(function (g) {
+    var n = g.l.reduce(function (s, r) { return s + r.party; }, 0);
+    return '<div class="rday"><header><b>' + dayName(g.k) + "</b><small>" + new Date(g.k).toLocaleDateString([], { day: "numeric", month: "long" }) + " · " + g.l.length + " table" + (g.l.length === 1 ? "" : "s") + ", " + guests(n) + '</small></header><div class="mlist">' +
+      g.l.map(function (r) {
+        return '<button type="button" class="rrow" data-ropen="' + r.id + '"><b class="rtime">' + clock(r.at) + '</b><span class="nm"><b>' + esc(r.name) + "</b><small>" + rid(r) + (r.note ? " · " + esc(r.note) : "") + '</small></span><span class="party">' + guests(r.party) + "</span></button>";
+      }).join("") + "</div></div>";
+  }).join("") : '<div class="empty">No bookings coming up. Website bookings and the ones you add with New booking show here.</div>') + "</section>";
+  return html;
+}
+function resCard(r) {
+  var soon = r.at - Date.now() < 3 * 3600000;
+  return '<article class="card rcard">' +
+    '<button type="button" class="cardhit" data-ropen="' + r.id + '" aria-label="Open booking ' + rid(r) + " from " + esc(r.name) + '"></button>' +
+    '<div class="row"><div><span class="oid">' + rid(r) + '</span> <b class="cname">' + esc(r.name) + '</b></div><span class="chip' + (soon ? " late" : "") + '">' + (soon ? "Soon · " : "") + "asked " + ago(r.t) + "</span></div>" +
+    '<div class="rwhen"><b>' + when(r) + "</b><span>" + guests(r.party) + "</span></div>" +
+    (r.note ? '<p class="note">“' + esc(r.note) + "”</p>" : "") +
+    '<div class="acts"><button class="btn primary" type="button" data-ract="confirmed" data-rid="' + r.id + '">Confirm</button>' +
+    '<button class="btn quiet danger" type="button" data-ract="declined" data-rid="' + r.id + '">Decline</button>' +
+    (r.phone ? '<a class="btn quiet" href="tel:' + esc(r.phone) + '" aria-label="Call ' + esc(r.name) + '">' + ICON.phone + "</a>" : "") + "</div></article>";
+}
+
+/* ── booking details ── */
+function showRes(id) {
+  var r = findRes(id); if (!r) return;
+  openResId = r.id; openOrderId = null; form = null; rform = null;
+  var mail = "mailto:" + encodeURIComponent(r.email) + "?subject=" + encodeURIComponent("Your table at Al-Hawr · " + rid(r)) + "&body=" +
+    encodeURIComponent("Hi " + r.name + ",\n\n" + (r.status === "confirmed" ? "Your table is confirmed" : r.status === "declined" ? "Sorry, we can’t take your table request" : r.status === "cancelled" ? "Your booking has been cancelled" : "About your table request") +
+      " for " + guests(r.party) + " on " + new Date(r.at).toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" }) + " at " + clock(r.at) + " (" + rid(r) + ").\n\nAl-Hawr");
+  var acts = r.status === "pending" ?
+    '<div class="acts"><button class="btn primary lg" type="button" data-ract="confirmed" data-rid="' + r.id + '">Confirm table</button><button class="btn quiet danger lg" type="button" data-ract="declined" data-rid="' + r.id + '">Decline</button></div>' :
+    r.status === "confirmed" ?
+    '<div class="acts"><button class="btn quiet danger lg" type="button" data-ract="cancelled" data-rid="' + r.id + '">Cancel booking</button></div>' :
+    '<div class="acts"><button class="btn quiet lg" type="button" data-ract="confirmed" data-rid="' + r.id + '">Restore booking</button></div>';
+  drawer(dhead("Booking " + rid(r), '<i class="st r' + r.status + '">' + RSTATUS[r.status] + "</i> · " + guests(r.party)) +
+    '<div class="dbody">' +
+    ((r.status === "pending" || r.status === "confirmed") && r.at < Date.now() ? '<div class="banner warn">This booking time has passed.</div>' : "") +
+    '<section class="dsec"><h3>Booking</h3><div class="kv"><span>Date</span><b>' + longDate(r.at) + "</b></div>" +
+    '<div class="kv"><span>Time</span><b>' + clock(r.at) + '</b></div><div class="kv"><span>Party size</span><b>' + guests(r.party) + "</b></div>" +
+    '<div class="kv"><span>Status</span><b>' + RSTATUS[r.status] + "</b></div>" +
+    '<div class="kv"><span>Booked</span><b>' + stamp(r.t) + "</b></div>" +
+    (r.changed && r.changed - r.t > 60000 ? '<div class="kv"><span>Last changed</span><b>' + stamp(r.changed) + "</b></div>" : "") +
+    (r.note ? '<p class="note">“' + esc(r.note) + "”</p>" : "") + "</section>" +
+    '<section class="dsec"><h3>Guest</h3><div class="kv"><span>Name</span><b>' + esc(r.name) + "</b></div>" +
+    (r.phone ? '<div class="kv"><span>Phone</span><a href="tel:' + esc(r.phone) + '">' + ICON.phone + esc(r.phone) + "</a></div>" : "") +
+    (r.email ? '<div class="kv"><span>Email</span><a href="mailto:' + esc(r.email) + '">' + esc(r.email) + "</a></div>" : "") +
+    '<div class="share">' + (r.phone ? '<a class="btn sm quiet" href="tel:' + esc(r.phone) + '">' + ICON.phone + "Call guest</a>" : "") +
+    (r.email ? '<a class="btn sm quiet" href="' + esc(mail) + '">Email guest</a>' : "") + "</div>" +
+    '<p class="mute small">Guests aren’t emailed automatically yet. After a change, call or email them to let them know.</p></section>' +
+    "</div>" + '<div class="dfoot">' + acts + '<button class="btn link" type="button" data-act="edit-res" data-rid="' + r.id + '">' + ICON.edit + "Edit booking</button></div>");
+}
+
+/* ── new / edit booking ── */
+function resForm(r) {
+  var tmr = Date.now() + (new Date().getHours() >= 20 ? 86400000 : 0);
+  rform = r ? { id: r.id, name: r.name, phone: r.phone, email: r.email, party: r.party, date: r.date, time: r.time, note: r.note, slots: null, force: false }
+    : { id: null, name: "", phone: "", email: "", party: 2, date: ymd(tmr), time: "", note: "", slots: null, force: false };
+  openResId = null; drawResForm(true); loadFormSlots();
+}
+function loadFormSlots() {
+  var f = rform; if (!f) return;
+  f.slots = null; var asked = f.date;
+  sb.rpc("staff_reservation_times", { p_date: f.date, p_exclude: f.id }).then(function (r) {
+    if (!rform || rform.date !== asked) return;
+    rform.slots = r.error ? (rpcMissing(r.error) ? "missing" : "error") : r.data || [];
+    readResForm(); drawResForm();
+  });
+}
+function readResForm() {
+  if (!$("rfn")) return;
+  var f = rform;
+  f.name = $("rfn").value.trim(); f.phone = $("rfp").value.trim(); f.email = $("rfe").value.trim(); f.note = $("rfnote").value.trim();
+  var p = parseInt($("rfparty").value, 10); if (p > 0) f.party = p;
+  if ($("rfother").value) f.time = $("rfother").value;
+}
+function drawResForm(first) {
+  var f = rform, isNew = !f.id;
+  var slots = f.slots === null ? '<p class="mute small">Checking free seats…</p>' :
+    f.slots === "missing" ? '<p class="mute small">Live seat counts appear after you run <code>supabase/reservation-booking.sql</code>.</p>' :
+    f.slots === "error" ? '<p class="err">Couldn’t check free seats. Check your connection.</p>' :
+    !f.slots.length ? '<p class="mute small">No booking times on this day (closed or blocked out). You can still type a time below.</p>' :
+    '<div class="slotpick">' + f.slots.map(function (s) {
+      var t = hm(s.slot), fits = s.seats_left >= f.party;
+      return '<button type="button" class="slotb' + (fits ? "" : " full") + '" data-rslot="' + t + '" aria-pressed="' + (f.time === t) + '"><b>' + hmClock(t) + "</b><small>" + (s.seats_left <= 0 ? "Full" : s.seats_left + " free") + "</small></button>";
+    }).join("") + "</div>";
+  var picked = f.slots && f.slots.length && f.slots.filter(function (s) { return hm(s.slot) === f.time; })[0];
+  var html = dhead(isNew ? "New booking" : "Edit booking R-" + f.id, isNew ? "For phone and walk-in bookings. It’s confirmed straight away." : "Changes update the seats free straight away.") +
+    '<form class="dbody" id="rform" novalidate>' +
+    '<div class="grid2"><div><label class="lab" for="rfdate">Date</label><input class="inp" id="rfdate" type="date" value="' + esc(f.date) + '" min="' + ymd(Date.now() - (isNew ? 0 : 30 * 86400000)) + '"></div>' +
+    '<div><label class="lab" for="rfparty">Party size</label><div class="step big"><button type="button" data-rparty="-1" aria-label="One guest fewer">' + ICON.minus + '</button><input id="rfparty" type="number" inputmode="numeric" min="1" max="200" value="' + f.party + '" aria-label="Party size"><button type="button" data-rparty="1" aria-label="One guest more">' + ICON.plus + "</button></div></div></div>" +
+    '<label class="lab">Time</label>' + slots +
+    '<div class="other"><label for="rfother">Other time</label><input class="inp sm" id="rfother" type="time" value="' + (picked ? "" : esc(f.time)) + '"></div>' +
+    (picked && picked.seats_left < f.party ? '<p class="warnline">' + seatsFree(picked.seats_left) + " at " + hmClock(f.time) + ". You can still book it if you have room.</p>" : "") +
+    '<div class="grid2"><div><label class="lab" for="rfn">Guest name</label><input class="inp" id="rfn" value="' + esc(f.name) + '" autocomplete="off"' + (first ? " autofocus" : "") + "></div>" +
+    '<div><label class="lab" for="rfp">Phone</label><input class="inp" id="rfp" type="tel" value="' + esc(f.phone) + '" autocomplete="off"></div></div>' +
+    '<label class="lab" for="rfe">Email <span class="opt">optional</span></label><input class="inp" id="rfe" type="email" value="' + esc(f.email) + '" autocomplete="off">' +
+    '<label class="lab" for="rfnote">Note <span class="opt">optional</span></label><textarea class="inp" id="rfnote" rows="2" placeholder="High chair, birthday, allergies…">' + esc(f.note) + "</textarea>" +
+    '<p class="err" id="rferr" role="alert"></p>' +
+    (f.force ? '<div class="banner warn"><div>' + esc(f.forceMsg) + '</div><button class="btn sm" type="button" data-act="res-force">Book anyway</button></div>' : "") +
+    "</form>" +
+    '<div class="dfoot"><button class="btn quiet lg" type="button" data-act="close">Cancel</button><button class="btn primary lg" type="submit" form="rform">' + (isNew ? "Add booking" : "Save changes") + "</button></div>";
+  var d = $("drawer"), body = d.querySelector(".dbody"), st = body ? body.scrollTop : 0, ae = document.activeElement, sel = ae && d.contains(ae) && ae.id ? "#" + ae.id : null;
+  drawer(html, !first);
+  if (!first) { d.querySelector(".dbody").scrollTop = st; var el = sel && d.querySelector(sel); if (el) el.focus({ preventScroll: true }); }
+}
+var resSaving = 0;
+function saveResForm(force) {
+  readResForm();
+  var f = rform, err = $("rferr");
+  if (!f.date) { err.textContent = "Choose a date."; return; }
+  if (!f.time) { err.textContent = "Choose a time, or type one under Other time."; return; }
+  if (!f.name) { err.textContent = "Enter the guest’s name."; $("rfn").focus(); return; }
+  if (f.phone.replace(/\D/g, "").length < 7 && !f.email) { err.textContent = "Enter a phone number or email so you can reach the guest."; $("rfp").focus(); return; }
+  if (!(f.party >= 1 && f.party <= 200)) { err.textContent = "Party size must be between 1 and 200."; return; }
+  var btn = document.querySelector('[form="rform"]'); btn.disabled = true; btn.textContent = "Saving…"; resSaving++;
+  sb.rpc("staff_save_reservation", { p_id: f.id, p_name: f.name, p_phone: f.phone, p_email: f.email, p_date: f.date, p_time: f.time, p_party: f.party, p_note: f.note, p_force: !!force }).then(function (r) {
+    setTimeout(function () { resSaving--; }, 3000);
+    if (r.error) {
+      btn.disabled = false; btn.textContent = f.id ? "Save changes" : "Add booking";
+      if (rpcMissing(r.error)) { err.innerHTML = "Saving bookings from the portal needs the database update. " + SETUP; return; }
+      if (r.error.hint === "full" || r.error.hint === "closed") { f.force = true; f.forceMsg = r.error.message + "."; drawResForm(); return; }
+      err.textContent = "Couldn’t save: " + r.error.message; return;
+    }
+    var x = upsertRes(r.data[0]).res; rung["r" + x.id] = 1;
+    toast(f.id ? rid(x) + " updated" : rid(x) + " booked for " + guests(x.party) + " · " + when(x));
+    showRes(x.id); render(); afterResChange();
+  });
+}
+
+/* ── settings: capacity, hours, blocked-out times ── */
+function loadResSettings() {
+  S.rset = { loading: true };
+  return Promise.all([
+    sb.from("reservation_hours").select("*").eq("restaurant_id", R.id).order("weekday").order("first_seating"),
+    sb.from("reservation_blocks").select("*").eq("restaurant_id", R.id).gte("ends_at", ymd(Date.now()) + "T00:00").order("starts_at")
+  ]).then(function (q) {
+    if (q[0].error || q[1].error) { S.rset = { missing: true }; render(); return; }
+    var hours = [[], [], [], [], [], [], []];
+    (q[0].data || []).forEach(function (h) { hours[h.weekday - 1].push({ f: hm(h.first_seating), l: hm(h.last_seating) }); });
+    S.rset = { skipRead: true, hours: hours, blocks: q[1].data || [], block: { from: ymd(Date.now()), fromT: "", to: ymd(Date.now()), toT: "", all: true, full: true, seats: 10, reason: "" } };
+    render();
+  });
+}
+function resSettingsV() {
+  var st = S.rset;
+  if (!st) { loadResSettings(); return '<div class="loading">Loading settings…</div>'; }
+  if (st.loading) return '<div class="loading">Loading settings…</div>';
+  if (st.missing) return '<div class="banner warn"><div><b>Booking settings need the database update.</b> ' + SETUP + "</div></div>";
+  var v = function (k, d) { return st.cap && st.cap[k] != null ? st.cap[k] : R[k] == null ? d : R[k]; };
+  var opt = function (list, cur, unit) { return list.map(function (n) { return '<option value="' + n + '"' + (n === cur ? " selected" : "") + ">" + n + " " + unit + "</option>"; }).join(""); };
+  var cap = '<section class="panel set"><h2>Online booking &amp; seats</h2>' +
+    '<div class="kv toggle"><span><b>Take bookings on the website</b><small>Turn off to stop new online bookings. Existing bookings stay.</small></span><button type="button" class="sw" role="switch" id="rsacc" aria-checked="' + v("accept_reservations", true) + '" aria-label="Take bookings on the website"></button></div>' +
+    '<div class="grid4"><div><label class="lab" for="rss">Seats for bookings</label><input class="inp" id="rss" type="number" inputmode="numeric" min="1" max="1000" value="' + v("res_seats", 40) + '"></div>' +
+    '<div><label class="lab" for="rsm">A table is held for</label><select class="inp" id="rsm">' + opt([60, 75, 90, 105, 120, 150, 180], v("res_minutes", 90), "min") + "</select></div>" +
+    '<div><label class="lab" for="rsl">Times offered every</label><select class="inp" id="rsl">' + opt([15, 30, 60], v("res_slot_minutes", 30), "min") + "</select></div>" +
+    '<div><label class="lab" for="rsp">Largest party online</label><select class="inp" id="rsp">' + opt([2, 4, 6, 8, 10, 12, 15, 20], v("res_max_party", 10), "guests") + "</select></div></div>" +
+    '<p class="mute small">With ' + v("res_seats", 40) + " seats and tables held for " + v("res_minutes", 90) + " minutes, a 7:00 pm booking for 4 uses 4 seats until " + clock(new Date(2000, 0, 1, 19, v("res_minutes", 90)).getTime()) + ". Bigger groups than the largest party are asked to call.</p>" +
+    '<p class="err" id="rserr" role="alert"></p><div class="setfoot"><button class="btn primary" type="button" data-act="save-cap">Save</button></div></section>';
+  var hours = '<section class="panel set"><h2>Booking hours</h2><p class="mute small">The first and last time a table can be booked each day. Add a second period for a break, such as lunch and dinner.</p><div class="hours">' +
+    DAYS.map(function (d, i) {
+      var ps = st.hours[i];
+      return '<div class="hday"><b>' + d + '</b><div class="hps">' + (ps.length ? ps.map(function (p, j) {
+        return '<span class="hp"><input class="inp sm" type="time" aria-label="' + d + ' first booking" data-hf="' + i + "," + j + '" value="' + p.f + '"><span>to</span><input class="inp sm" type="time" aria-label="' + d + ' last booking" data-hl="' + i + "," + j + '" value="' + p.l + '"><button type="button" class="icon ghost" data-hdel="' + i + "," + j + '" aria-label="Remove this period">' + ICON.x + "</button></span>";
+      }).join("") : '<span class="closed">Closed</span>') + '</div><button type="button" class="btn link sm" data-hadd="' + i + '">' + ICON.plus + (ps.length ? "Add period" : "Open") + "</button></div>";
+    }).join("") + '</div><p class="err" id="rherr" role="alert"></p><div class="setfoot"><button class="btn primary" type="button" data-act="save-hours">Save hours</button></div></section>';
+  var b = st.block;
+  var blocks = '<section class="panel set"><h2>Blocked-out times</h2><p class="mute small">Close bookings for a holiday or private event, or hold back some seats.</p>' +
+    (st.blocks.length ? '<ul class="blist">' + st.blocks.map(function (x) {
+      var s = Date.parse(x.starts_at), e = Date.parse(x.ends_at), allDay = /T00:00/.test(x.starts_at) && /T00:00/.test(x.ends_at);
+      var range = allDay ? (e - s <= 86400000 ? longDate(s) : longDate(s) + " – " + longDate(e - 86400000)) : stamp(s) + " – " + (dayKey(s) === dayKey(e) ? clock(e) : stamp(e));
+      return '<li><div><b>' + range + "</b><small>" + (x.seats == null ? "No bookings" : x.seats + " seats held back") + (x.reason ? " · " + esc(x.reason) : "") + '</small></div><button type="button" class="btn link sm danger" data-bdel="' + x.id + '">Remove</button></li>';
+    }).join("") + "</ul>" : '<p class="empty sm">No blocked-out times coming up.</p>') +
+    '<div class="badd"><h3>Add a blocked-out time</h3><div class="grid4">' +
+    '<div><label class="lab" for="bfrom">From</label><input class="inp" id="bfrom" type="date" value="' + b.from + '" min="' + ymd(Date.now()) + '"></div>' +
+    '<div><label class="lab" for="bto">To</label><input class="inp" id="bto" type="date" value="' + b.to + '" min="' + ymd(Date.now()) + '"></div>' +
+    (b.all ? "" : '<div><label class="lab" for="bft">Start time</label><input class="inp" id="bft" type="time" value="' + b.fromT + '"></div><div><label class="lab" for="btt">End time</label><input class="inp" id="btt" type="time" value="' + b.toT + '"></div>') +
+    '</div><label class="check"><input type="checkbox" id="ball"' + (b.all ? " checked" : "") + "> All day</label>" +
+    '<div class="seg full" role="radiogroup" aria-label="What to block"><button type="button" role="radio" data-bfull="1" aria-checked="' + b.full + '">No bookings</button><button type="button" role="radio" data-bfull="0" aria-checked="' + !b.full + '">Hold back some seats</button></div>' +
+    (b.full ? "" : '<label class="lab" for="bseats">Seats to hold back</label><input class="inp" id="bseats" type="number" min="1" max="1000" value="' + b.seats + '">') +
+    '<label class="lab" for="breason">Reason <span class="opt">for staff, optional</span></label><input class="inp" id="breason" value="' + esc(b.reason) + '" placeholder="e.g. Private party, Thanksgiving">' +
+    '<p class="err" id="rberr" role="alert"></p><div class="setfoot"><button class="btn primary" type="button" data-act="add-block">Block out</button></div></div></section>';
+  return '<div class="setgrid">' + cap + hours + blocks + "</div>";
+}
+// Keep what staff typed in Settings when the page re-renders (live updates, adding a period…).
+function keepSettings() {
+  var st = S.rset; if (!st || !st.hours) return;
+  if (st.skipRead) { st.skipRead = false; return; }
+  if (!$("rss")) return;
+  readHours(); readBlock();
+  st.cap = { accept_reservations: $("rsacc").getAttribute("aria-checked") === "true", res_seats: $("rss").value, res_minutes: +$("rsm").value, res_slot_minutes: +$("rsl").value, res_max_party: +$("rsp").value };
+}
+function readHours() {
+  document.querySelectorAll("[data-hf]").forEach(function (el) { var k = el.dataset.hf.split(","); S.rset.hours[k[0]][k[1]].f = el.value; });
+  document.querySelectorAll("[data-hl]").forEach(function (el) { var k = el.dataset.hl.split(","); S.rset.hours[k[0]][k[1]].l = el.value; });
+}
+function readBlock() {
+  var b = S.rset.block;
+  if ($("bfrom")) { b.from = $("bfrom").value; b.to = $("bto").value; b.all = $("ball").checked; b.reason = $("breason").value; }
+  if ($("bft")) { b.fromT = $("bft").value; b.toT = $("btt").value; }
+  if ($("bseats")) b.seats = +$("bseats").value;
+}
+function saveCap() {
+  var seats = parseInt($("rss").value, 10), err = $("rserr");
+  if (!(seats >= 1 && seats <= 1000)) { err.textContent = "Enter between 1 and 1000 seats."; $("rss").focus(); return; }
+  var row = { accept_reservations: $("rsacc").getAttribute("aria-checked") === "true", res_seats: seats,
+    res_minutes: +$("rsm").value, res_max_party: +$("rsp").value, res_slot_minutes: +$("rsl").value };
+  sb.from("restaurants").update(row).eq("id", R.id).then(function (r) {
+    if (r.error) { err.innerHTML = missingColumn(r.error, "accept_reservations|res_") ? SETUP : "Couldn’t save: " + esc(r.error.message); return; }
+    Object.assign(R, row); S.rset.cap = null; S.rset.skipRead = true; render(); toast("Saved. Free seats are updated."); afterResChange();
+  });
+}
+function saveHours() {
+  readHours();
+  var rows = [], bad = null;
+  S.rset.hours.forEach(function (ps, i) {
+    ps.forEach(function (p) {
+      if (!p.f || !p.l || p.l < p.f) bad = bad || DAYS[i];
+      rows.push({ restaurant_id: R.id, weekday: i + 1, first_seating: p.f, last_seating: p.l });
+    });
+  });
+  if (bad) { $("rherr").textContent = "Check " + bad + ": the last booking time must be the same as or after the first."; return; }
+  // Replace the week in one go: remove the old rows, then add the new ones.
+  sb.from("reservation_hours").delete().eq("restaurant_id", R.id).then(function (r) {
+    if (r.error) return fail(r);
+    return (rows.length ? sb.from("reservation_hours").insert(rows) : Promise.resolve({})).then(function (r2) {
+      if (r2.error) { fail(r2); return loadResSettings(); }
+      toast("Booking hours saved"); afterResChange();
+    });
+  });
+}
+function addBlock() {
+  readBlock();
+  var b = S.rset.block, err = $("rberr");
+  if (!b.from || !b.to) { err.textContent = "Choose the dates."; return; }
+  var s, e;
+  if (b.all) { s = b.from + "T00:00"; var d = new Date(b.to + "T00:00"); d.setDate(d.getDate() + 1); e = ymd(d) + "T00:00"; }
+  else { if (!b.fromT || !b.toT) { err.textContent = "Enter a start and end time, or tick All day."; return; } s = b.from + "T" + b.fromT; e = b.to + "T" + b.toT; }
+  if (e <= s) { err.textContent = "The end must be after the start."; return; }
+  if (!b.full && !(b.seats >= 1)) { err.textContent = "Enter how many seats to hold back."; return; }
+  var clash = S.res.filter(function (r) { return (r.status === "confirmed" || r.status === "pending") && ymd(r.at) + "T" + r.time >= s && ymd(r.at) + "T" + r.time < e; });
+  sb.from("reservation_blocks").insert({ restaurant_id: R.id, starts_at: s, ends_at: e, seats: b.full ? null : b.seats, reason: b.reason.trim() }).select().then(function (r) {
+    if (r.error) { err.textContent = "Couldn’t save: " + r.error.message; return; }
+    S.rset.blocks = S.rset.blocks.concat(r.data).sort(function (x, y) { return x.starts_at < y.starts_at ? -1 : 1; });
+    keepSettings(); S.rset.block = { from: b.from, fromT: "", to: b.from, toT: "", all: true, full: true, seats: 10, reason: "" }; S.rset.skipRead = true;
+    render(); afterResChange();
+    toast(clash.length ? "Blocked out. " + clash.length + " existing booking" + (clash.length === 1 ? " is" : "s are") + " in that time — they stay booked, so check them." : "Blocked out");
+  });
+}
+function delBlock(id) {
+  var x = S.rset.blocks.filter(function (b) { return String(b.id) === String(id); })[0]; if (!x) return;
+  sb.from("reservation_blocks").delete().eq("id", x.id).then(function (r) {
+    if (r.error) return fail(r);
+    S.rset.blocks = S.rset.blocks.filter(function (b) { return b !== x; }); render(); afterResChange(); toast("Blocked-out time removed");
+  });
+}
+
+/* ── events for this section (called from the main handlers) ── */
+function resClick(t, ds, a) {
+  if (ds.ropen) { showRes(ds.ropen); return true; }
+  if (ds.rview) { S.resView = ds.rview; if (ds.rview === "settings") S.rset = null; closeDrawer(); render(); return true; }
+  if (ds.ract) { var rr = findRes(ds.rid); if (rr && rr.status !== ds.ract) setResStatus(rr, ds.ract); return true; }
+  if (a === "new-res") { resForm(null); return true; }
+  if (a === "edit-res") { resForm(findRes(ds.rid)); return true; }
+  if (a === "res-force") { saveResForm(true); return true; }
+  if (rform) {
+    if (ds.rslot) { readResForm(); rform.time = ds.rslot; rform.force = false; $("rfother").value = ""; drawResForm(); return true; }
+    if (ds.rparty) { readResForm(); rform.party = Math.max(1, Math.min(200, rform.party + (+ds.rparty))); rform.force = false; drawResForm(); return true; }
+  }
+  if (t.id === "rsacc") { t.setAttribute("aria-checked", t.getAttribute("aria-checked") !== "true"); return true; }
+  if (a === "save-cap") { saveCap(); return true; }
+  if (a === "save-hours") { saveHours(); return true; }
+  if (a === "add-block") { addBlock(); return true; }
+  if (ds.hadd) { keepSettings(); S.rset.skipRead = true; var ps = S.rset.hours[+ds.hadd], lastL = ps.length ? ps[ps.length - 1].l : "11:00"; ps.push(ps.length ? { f: lastL < "17:00" ? "17:00" : lastL, l: "21:30" } : { f: "11:00", l: "21:30" }); render(); return true; }
+  if (ds.hdel) { keepSettings(); S.rset.skipRead = true; var k = ds.hdel.split(","); S.rset.hours[+k[0]].splice(+k[1], 1); render(); return true; }
+  if (ds.bfull) { keepSettings(); S.rset.skipRead = true; S.rset.block.full = ds.bfull === "1"; render(); return true; }
+  if (ds.bdel) { delBlock(ds.bdel); return true; }
+  return false;
+}
+function resChange(e) {
+  var id = e.target.id;
+  if (id === "rfdate" && rform) { readResForm(); rform.date = e.target.value; rform.time = ""; rform.force = false; drawResForm(); loadFormSlots(); return true; }
+  if (id === "rfparty" && rform) { readResForm(); rform.force = false; drawResForm(); return true; }
+  if (id === "rfother" && rform && e.target.value) { readResForm(); rform.time = e.target.value; rform.force = false; drawResForm(); return true; }
+  if (id === "ball" && S.rset) { render(); return true; }
+  return false;
+}
+// Ring once for a new booking or request, the first time this page sees it.
+function notifyRes(r) {
+  if (rung["r" + r.id] || (r.status !== "pending" && r.status !== "confirmed")) return false;
+  rung["r" + r.id] = 1; chime(); return true;
 }
 
 /* ───────────────────────── menu ───────────────────────── */
@@ -495,6 +903,7 @@ document.addEventListener("click", function (e) {
   if (ds.tab) { S.tab = ds.tab; render(); $("view").focus({ preventScroll: true }); window.scrollTo(0, 0); return; }
   if (ds.oview) { S.orderView = ds.oview; render(); return; }
   if (ds.open) { showOrder(ds.open); return; }
+  if (resClick(t, ds, a)) return;
   if (ds.prep && ds.id) { S.prep[ds.id] = +ds.prep; render(); if (openOrderId == ds.id) showOrder(ds.id); return; }
   if (ds.copy) {
     (navigator.clipboard ? navigator.clipboard.writeText(ds.copy) : Promise.reject()).then(function () { toast("Tracking link copied"); }, function () { window.prompt("Copy the tracking link:", ds.copy); });
@@ -541,6 +950,7 @@ document.addEventListener("submit", function (e) {
   e.preventDefault();
   if (e.target.id === "oform") saveForm();
   if (e.target.id === "iform") saveItem();
+  if (e.target.id === "rform") saveResForm(false);
 });
 document.addEventListener("input", function (e) {
   var id = e.target.id;
@@ -550,6 +960,7 @@ document.addEventListener("input", function (e) {
   if (/^(fn|fp|fnote|fpick)$/.test(id) && $("ferr")) $("ferr").textContent = "";
 });
 document.addEventListener("change", function (e) {
+  if (resChange(e)) return;
   if (e.target.id === "ic") { var n = e.target.value === "__new"; $("icn").hidden = !n; if (n) $("icn").focus(); }
 });
 $("scrim").addEventListener("click", closeDrawer);
@@ -584,7 +995,9 @@ async function boot() {
   var m = await sb.from("menu_items").select("*").eq("restaurant_id", R.id).order("category").order("id");
   S.menu = (m.data || []).map(mapItem);
   await loadOrders();
+  await loadRes();
   S.orders.forEach(function (o) { rung[o.id] = 1; }); // orders already waiting at login don't ring
+  S.res.forEach(function (x) { rung["r" + x.id] = 1; });
   render();
   sb.channel("orders-" + R.id).on("postgres_changes", { event: "*", schema: "public", table: "orders", filter: "restaurant_id=eq." + R.id }, function (p) {
     if (!p.new || !p.new.id) return;
@@ -592,10 +1005,17 @@ async function boot() {
     if (res.isNew && notifyNew(res.order)) { S.fresh[res.order.id] = 1; setTimeout(function () { delete S.fresh[res.order.id]; }, 4000); toast("New order from " + (res.order.name || "a customer"), { label: "View", run: function () { showOrder(res.order.id); } }); }
     render(); if (openOrderId === res.order.id) showOrder(res.order.id);
   }).subscribe();
+  sb.channel("reservations-" + R.id).on("postgres_changes", { event: "*", schema: "public", table: "reservations", filter: "restaurant_id=eq." + R.id }, function (p) {
+    if (!p.new || !p.new.id) return;
+    S.resMissing = false;
+    var x = upsertRes(p.new);
+    if (x.isNew && !resSaving && notifyRes(x.res)) toast((x.res.status === "confirmed" ? "New booking: " : "New table request: ") + (x.res.name || "a guest") + " · " + guests(x.res.party) + " · " + when(x.res), { label: "View", run: function () { showRes(x.res.id); } });
+    render(); if (openResId === x.res.id) showRes(x.res.id);
+  }).subscribe();
   // Safety net if the live connection drops (sleeping tablet, flaky Wi-Fi).
   // Orders found this way also ring once, in case the live message was missed.
   function refresh() {
-    loadOrders().then(function () { S.orders.forEach(notifyNew); render(); });
+    Promise.all([loadOrders(), loadRes()]).then(function () { S.orders.forEach(notifyNew); S.res.forEach(notifyRes); render(); });
   }
   setInterval(function () { if (!typing()) refresh(); }, 60000);
   document.addEventListener("visibilitychange", function () { if (!document.hidden) refresh(); });
