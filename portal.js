@@ -438,8 +438,10 @@ function setResStatus(x, status, quiet, force) {
     if (!r.error) { if (r.data && r.data[0]) upsertRes(r.data[0]); afterResChange(); if (openResId === x.id) showRes(x.id); return; }
     x.status = prev; render(); if (openResId === x.id) showRes(x.id);
     if (r.error.hint === "full") toast(r.error.message + ".", { label: "Do it anyway", run: function () { setResStatus(x, status, quiet, true); } });
-    else if (r.error.code === "23514" || rpcMissing(r.error)) toast("Closing bookings needs the database update. Run supabase/reservation-booking.sql in Supabase, then try again.");
-    else fail(r);
+    else if (r.error.code === "23514" || r.error.code === "42703" || rpcMissing(r.error) || /unknown status/i.test(r.error.message || ""))
+      toast("Your database has an older booking update. Run the latest supabase/reservation-booking.sql in Supabase, then try again.");
+    else if (r.error.code === "P0001") toast(r.error.message + ".");
+    else { console.error(r.error); toast("Couldn’t save: " + (r.error.message || "check your connection and try again.")); }
   };
   var call = sb.rpc("staff_set_reservation_status", { p_id: x.id, p_status: status, p_force: !!force });
   call.then(function (r) {
